@@ -3,6 +3,7 @@ import userModel from "../modals/userSchema.js";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import config from "../config/config.js";
+import sessionModel from "../modals/session.modal.js";
 
 /**
  *
@@ -36,13 +37,23 @@ async function userRegister(req, res) {
     password: hashPassword,
   });
 
+  const refreshToken = jwt.sign({ userId: user.id }, config.JWT_SECRET_KEY, {
+    expiresIn: "1d",
+  });
+
+  const refreshTokenHash=await bcrypt.hash(refreshToken,10)
+
+  const sessionToken=await sessionModel.create({
+    user:user.id,
+    refreshTokenHash:refreshTokenHash,
+    ip:req.ip,
+    userAgent:req.headers["user-agent"]
+  })
+
   const accessToken = jwt.sign({ userId: user.id }, config.JWT_SECRET_KEY, {
     expiresIn: "15m",
   });
 
-  const refreshToken = jwt.sign({ userId: user.id }, config.JWT_SECRET_KEY, {
-    expiresIn: "1d",
-  });
   res.cookie("refreshToken", refreshToken, {
     httpOnly: true,
     secure: true,
@@ -53,6 +64,7 @@ async function userRegister(req, res) {
   res.status(201).json({
     message: "User Created Successfully",
     success: true,
+    sessionId:sessionToken.id,
     accessToken,
     user,
   });
@@ -120,26 +132,47 @@ async function userLogin(req, res) {
 }
 
 /**
- * - user fetch data from database
- * - GET api/user/fetchUser
+ * - user generate a refresh token to get the access token
+ * - GET api/user/refreshToken
  */
 
 async function refreshToken(req, res) {
   const refreshTkn = req.cookies.refreshToken;
   //   console.log(refreshTkn);
   if (!refreshTkn) {
-    res.status(401).json({
+    return res.status(401).json({
       message: "Refresh Token is not Available",
     });
   }
   const deCode = jwt.verify(refreshTkn, config.JWT_SECRET_KEY);
-  //    console.log(deCode.userId)
+    //  console.log(deCode.userId)
+
+
+    const refreshTokenHash=await bcrypt.hash(refreshTkn,10)
+
+    const session=await sessionModel.findOne({
+      refreshTokenHash,
+      revoked:false
+    }
+  )
+  if (!session) {
+    return res.status(400).json({
+      message: "Session not Found",
+      success: false,
+    });
+  }
+
 
   const refreshToken = jwt.sign(
     { userId: deCode.userId },
     config.JWT_SECRET_KEY,
     { expiresIn: "7d" },
   );
+
+  const newRefreshTokenHash=await bcrypt.hash(refreshToken,10);
+
+  session.refreshTokenHash=newRefreshTokenHash
+  await session.save()
 
   res.cookie("refreshToken", refreshToken, {
     httpOnly: true,
@@ -161,10 +194,45 @@ async function refreshToken(req, res) {
   });
 }
 
+async function userLogout(req,res) {
+    const refreshToken=req.cookies.refreshToken;
+    
+    if(!refreshToken)
+    {
+      return res.status(400).json({
+        message:"Refresh Token not Found",
+        success:false
+      })
+    }
+    const refreshTokenHash=await bcrypt.hash(refreshToken,10);
+    console.log("-----",refreshToken)
+    const session = await sessionModel.findOne({
+      refreshTokenHash,
+      revoked: false,
+    });
+    if(!session)
+    {
+      return res.status(400).json({
+        message:"Session not Found",
+        success:false
+      })
+    }
+    
+    session.revoked=true
+    await session.save();
+
+    res.clearCookie("refreshToken");
+
+    res.status(200).json({
+      message:"USer logout Successfully"
+    })
+}
+
 const allControllers = {
   userRegister,
   userLogin,
   refreshToken,
+  userLogout,
 };
 
 export default allControllers;
