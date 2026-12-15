@@ -5,70 +5,99 @@ import jwt from "jsonwebtoken";
 import config from "../config/config.js";
 import sessionModel from "../modals/session.modal.js";
 
+const refreshCookieOptions = {
+  httpOnly: true,
+  secure: true,
+  sameSite: "strict",
+  maxAge: 6 * 24 * 60 * 60 * 1000,
+};
+
+/**
+ *
+ * - Function for Create Session and Tokens
+ */
+
+async function createSessionAndTokens(userId, req) {
+  const sessionDoc = await sessionModel.create({
+    user: userId,
+    refreshTokenHash: "Pending",
+    ip: req.ip,
+    userAgent: req.headers["user-agent"],
+    revoked: false,
+  });
+  const refreshToken = jwt.sign(
+    { userId, sessionId: sessionDoc.id },
+    config.JWT_SECRET_KEY,
+    { expiresIn: "1d" },
+  );
+
+  sessionDoc.refreshTokenHash = await bcrypt.hash(refreshToken, 10);
+  await sessionDoc.save();
+
+  const accessToken = jwt.sign(
+    { userId, sessionId: sessionDoc.id },
+    config.JWT_SECRET_KEY,
+    { expiresIn: "15m" },
+  );
+
+  return { refreshToken, accessToken, sessionId: sessionDoc.id };
+}
+
 /**
  *
  * - user Register Controller
  * - Post  api/user/register
  */
 async function userRegister(req, res) {
-  const { email, name, password } = req.body;
+  try {
+    const { email, name, password } = req.body;
 
-  if (!email || !name || !password) {
-    return res.status(400).json({
-      message: "email or name or password is required",
+    if (!email || !name || !password) {
+      return res.status(400).json({
+        message: "email or name or password is required",
+        success: false,
+      });
+    }
+
+    const isEmailExist = await userModel.findOne({
+      $or: [{ name }, { email }],
+    });
+    if (isEmailExist) {
+      return res.status(409).json({
+        success: false,
+        message: "Email or username already exists",
+      });
+    }
+    const salt = await bcrypt.genSalt(10);
+    const hashPassword = await bcrypt.hash(password, salt);
+    const user = await userModel.create({
+      email,
+      name,
+      password: hashPassword,
+    });
+
+    const { refreshToken, accessToken } = await createSessionAndTokens(
+      user.id,
+      req,
+    );
+
+    res.cookie("refreshToken", refreshToken, refreshCookieOptions);
+
+    res.status(201).json({
+      message: "User Register Successfully",
+      success: true,
+      accessToken,
+      user: {
+        email: user.email,
+        name: user.name,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Internal Server Error",
       success: false,
     });
   }
-
-  const isEmailExist = await userModel.findOne({
-    $or: [{ name }, { email }],
-  });
-  if (isEmailExist) {
-    return res.status(409).json({
-      success: false,
-      message: "Email or username already exists",
-    });
-  }
-  const salt = await bcrypt.genSalt(10);
-  const hashPassword = await bcrypt.hash(password, salt);
-  const user = await userModel.create({
-    email,
-    name,
-    password: hashPassword,
-  });
-
-  const refreshToken = jwt.sign({ userId: user.id }, config.JWT_SECRET_KEY, {
-    expiresIn: "1d",
-  });
-
-  const refreshTokenHash=await bcrypt.hash(refreshToken,10)
-
-  const sessionToken=await sessionModel.create({
-    user:user.id,
-    refreshTokenHash:refreshTokenHash,
-    ip:req.ip,
-    userAgent:req.headers["user-agent"]
-  })
-
-  const accessToken = jwt.sign({ userId: user.id }, config.JWT_SECRET_KEY, {
-    expiresIn: "15m",
-  });
-
-  res.cookie("refreshToken", refreshToken, {
-    httpOnly: true,
-    secure: true,
-    sameSite: "strict",
-    maxAge: 6 * 24 * 60 * 60 * 1000,
-  });
-
-  res.status(201).json({
-    message: "User Created Successfully",
-    success: true,
-    sessionId:sessionToken.id,
-    accessToken,
-    user,
-  });
-  console.log(email, name, password);
 }
 
 /**
@@ -77,58 +106,58 @@ async function userRegister(req, res) {
  * - Post  api/user/login
  */
 async function userLogin(req, res) {
-  const { email, password } = req.body;
+  try {
+    const { email, password } = req.body;
 
-  if (!email || !password) {
-    return res.status(400).json({
-      message: "Email and Password is Required",
+    if (!email || !password) {
+      return res.status(400).json({
+        message: "Email and Password is Required",
+        success: false,
+      });
+    }
+    const isEmailExist = await userModel.findOne({ email });
+
+    if (!isEmailExist) {
+      return res.status(401).json({
+        message: "Invalid Email Address",
+        success: false,
+      });
+    }
+    // console.log(isEmailExist)
+    const decodePassword = await bcrypt.compare(
+      password,
+      isEmailExist.password,
+    );
+    console.log(decodePassword);
+    if (!decodePassword) {
+      return res.status(401).json({
+        message: "Unauthorized, Your Password is Incorrect",
+        success: false,
+      });
+    }
+
+    const { refreshToken, accessToken } = await createSessionAndTokens(
+      isEmailExist.id,
+      req,
+    );
+
+    res.cookie("refreshToken", refreshToken, refreshCookieOptions);
+
+    res.status(200).json({
+      message: "User Login Successfully",
+      success: true,
+      accessToken,
+      user: {
+        email: isEmailExist.email,
+        name: isEmailExist.name,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: error.message || "Internal Server Error",
       success: false,
     });
   }
-  const isEmailExist = await userModel.findOne({ email });
-
-  if (!isEmailExist) {
-    return res.status(401).json({
-      message: "Invalid Email Address",
-      success: false,
-    });
-  }
-  // console.log(isEmailExist)
-  const decodePassword = await bcrypt.compare(password, isEmailExist.password);
-  console.log(decodePassword);
-  if (!decodePassword) {
-    return res.status(401).json({
-      message: "Unauthorized, Your Password is Incorrect",
-      success: false,
-    });
-  }
-  const accessToken = jwt.sign(
-    { userId: isEmailExist.id },
-    config.JWT_SECRET_KEY,
-    { expiresIn: "15m" },
-  );
-  const refreshToken = jwt.sign(
-    { userId: isEmailExist.id },
-    config.JWT_SECRET_KEY,
-    { expiresIn: "1d" },
-  );
-
-  res.cookie("refreshToken", refreshToken, {
-    httpOnly: true,
-    secure: true,
-    sameSite: "strict",
-    maxAge: 6 * 24 * 60 * 60 * 1000,
-  });
-
-  res.status(200).json({
-    message: "User Login Successfully",
-    success: true,
-    user: {
-      userId: isEmailExist.id,
-      email: isEmailExist.email,
-    },
-    accessToken,
-  });
 }
 
 /**
@@ -137,95 +166,113 @@ async function userLogin(req, res) {
  */
 
 async function refreshToken(req, res) {
-  const refreshTkn = req.cookies.refreshToken;
-  //   console.log(refreshTkn);
-  if (!refreshTkn) {
-    return res.status(401).json({
-      message: "Refresh Token is not Available",
-    });
-  }
-  const deCode = jwt.verify(refreshTkn, config.JWT_SECRET_KEY);
+  try {
+    const refreshTkn = req.cookies.refreshToken;
+    //   console.log(refreshTkn);
+    if (!refreshTkn) {
+      return res.status(401).json({
+        message: "Refresh Token is not Available",
+      });
+    }
+    const deCode = jwt.verify(refreshTkn, config.JWT_SECRET_KEY);
     //  console.log(deCode.userId)
-
-
-    const refreshTokenHash=await bcrypt.hash(refreshTkn,10)
-
-    const session=await sessionModel.findOne({
-      refreshTokenHash,
-      revoked:false
-    }
-  )
-  if (!session) {
-    return res.status(400).json({
-      message: "Session not Found",
-      success: false,
-    });
-  }
-
-
-  const refreshToken = jwt.sign(
-    { userId: deCode.userId },
-    config.JWT_SECRET_KEY,
-    { expiresIn: "7d" },
-  );
-
-  const newRefreshTokenHash=await bcrypt.hash(refreshToken,10);
-
-  session.refreshTokenHash=newRefreshTokenHash
-  await session.save()
-
-  res.cookie("refreshToken", refreshToken, {
-    httpOnly: true,
-    secure: true,
-    sameSite: "strict",
-    maxAge: 6 * 24 * 60 * 60 * 1000,
-  });
-
-  const accessToken = jwt.sign(
-    { userId: deCode.userId },
-    config.JWT_SECRET_KEY,
-    { expiresIn: "15m" },
-  );
-
-  res.status(200).json({
-    message: "Access Token Refresh Successfully",
-    success: true,
-    accessToken
-  });
-}
-
-async function userLogout(req,res) {
-    const refreshToken=req.cookies.refreshToken;
-    
-    if(!refreshToken)
-    {
-      return res.status(400).json({
-        message:"Refresh Token not Found",
-        success:false
-      })
-    }
-    const refreshTokenHash=await bcrypt.hash(refreshToken,10);
-    console.log("-----",refreshToken)
+  
     const session = await sessionModel.findOne({
-      refreshTokenHash,
+      _id: deCode.id,
+      user: deCode.userId,
       revoked: false,
     });
-    if(!session)
-    {
+    if (!session) {
       return res.status(400).json({
-        message:"Session not Found",
+        message: "Session not Found",
+        success: false,
+      });
+    }
+    
+    const isTokenValid=await bcrypt.compare(refreshTkn,session.refreshTokenHash)
+
+    if(!isTokenValid)
+    {
+      session.revoked=true
+      await session.save()
+
+      res.clearCookie("refreshToken",{
+        httpOnly:refreshCookieOptions.httpOnly,
+        secure:refreshCookieOptions.secure,
+        sameSite:refreshCookieOptions.sameSite
+      })
+      return res.status(401).json({
+        message:"Invalid Refresh Token",
         success:false
       })
     }
-    
-    session.revoked=true
-    await session.save();
 
-    res.clearCookie("refreshToken");
+    const nextRefreshToken=jwt.sign({userId:deCode.userId,sessionId:session.id},config.JWT_SECRET_KEY,{expiresIn:"1d"})
+
+    session.refreshTokenHash=await bcrypt.hash(nextRefreshToken,10)
+    await session.save()
+
+    const nextAccessToken=jwt.sign({userId:deCode.userId,session:session.id},config.JWT_SECRET_KEY,{expiresIn:"15m"})
+
+    res.cookie("refreshToken",nextRefreshToken,refreshCookieOptions)
 
     res.status(200).json({
-      message:"USer logout Successfully"
+      message:"Token Refresh Successfully",
+      success:true,
+      accessToken:nextAccessToken
     })
+
+  } catch (error) {
+    return res.status(500).json({
+      message:"Internal Server Error",
+      success:false
+    })
+  }
+
+ 
+}
+
+async function userLogout(req, res) {
+    try {
+      const tokenFromCookie=req.cookies?.refreshToken
+
+      if(!tokenFromCookie)
+      {
+        return res.status(401).json({
+          message:"Token Not Found",
+          success:false
+        })
+      }
+
+      const deCode=jwt.verify(tokenFromCookie,config.JWT_SECRET_KEY)
+
+      const session=await sessionModel.findOne({
+        _id:deCode.id,
+        user:deCode.userId,
+        revoked:false
+      })
+
+      if(!session)
+      {
+        return res.status(401).json({
+          message:"Session is not Available",
+          success:false
+        })
+      }
+
+      const isTokenValid=await bcrypt.compare(tokenFromCookie,session.refreshTokenHash)
+
+      if(!isTokenValid)
+      {
+        return res.status(200)
+      }
+
+    } catch (error) {
+      return res.status(500).json({
+        message:error.message||"Internal Server Error",
+        success:false
+      })
+    }
 }
 
 const allControllers = {
