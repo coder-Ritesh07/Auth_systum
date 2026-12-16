@@ -12,5 +12,6 @@ registerRouter.post("/refresh-token",allControllers.refreshToken)
 
 registerRouter.get("/logout",allControllers.userLogout)
 
+registerRouter.get("/logoutAll",allControllers.userLogoutAll)
 
 export default registerRouter;

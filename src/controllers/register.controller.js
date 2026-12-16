@@ -4,6 +4,7 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import config from "../config/config.js";
 import sessionModel from "../modals/session.modal.js";
+import { sendEmail } from "../Services/email.service.js";
 
 const refreshCookieOptions = {
   httpOnly: true,
@@ -76,20 +77,20 @@ async function userRegister(req, res) {
       password: hashPassword,
     });
 
-    const { refreshToken, accessToken } = await createSessionAndTokens(
-      user.id,
-      req,
-    );
+    // const { refreshToken, accessToken } = await createSessionAndTokens(
+    //   user.id,
+    //   req,
+    // );
 
-    res.cookie("refreshToken", refreshToken, refreshCookieOptions);
+    // res.cookie("refreshToken", refreshToken, refreshCookieOptions);
 
     res.status(201).json({
       message: "User Register Successfully",
       success: true,
-      accessToken,
       user: {
         email: user.email,
         name: user.name,
+        verified:user.verified
       },
     });
   } catch (error) {
@@ -175,13 +176,14 @@ async function refreshToken(req, res) {
       });
     }
     const deCode = jwt.verify(refreshTkn, config.JWT_SECRET_KEY);
-    //  console.log(deCode.userId)
+     console.log(deCode.userId,deCode.sessionId,deCode)
   
     const session = await sessionModel.findOne({
-      _id: deCode.id,
+      _id: deCode.sessionId,
       user: deCode.userId,
       revoked: false,
     });
+    console.log(session)
     if (!session) {
       return res.status(400).json({
         message: "Session not Found",
@@ -232,6 +234,11 @@ async function refreshToken(req, res) {
  
 }
 
+/** 
+ * - user logout
+ * - GET api/user/logout
+ */
+
 async function userLogout(req, res) {
     try {
       const tokenFromCookie=req.cookies?.refreshToken
@@ -247,7 +254,7 @@ async function userLogout(req, res) {
       const deCode=jwt.verify(tokenFromCookie,config.JWT_SECRET_KEY)
 
       const session=await sessionModel.findOne({
-        _id:deCode.id,
+        _id:deCode.sessionId,
         user:deCode.userId,
         revoked:false
       })
@@ -264,8 +271,24 @@ async function userLogout(req, res) {
 
       if(!isTokenValid)
       {
-        return res.status(200)
+        return res.status(200).json({
+          message:"Token is Invalid",
+          success:false
+        })
       }
+      session.revoked=true
+      await session.save()
+
+      res.clearCookie("refreshToken",{
+        httpOnly:refreshCookieOptions.httpOnly,
+        secure:refreshCookieOptions.secure,
+        sameSite:refreshCookieOptions.sameSite
+      })
+
+      res.status(200).json({
+        message:"User Logout Successfully",
+        success:true
+      })
 
     } catch (error) {
       return res.status(500).json({
@@ -275,11 +298,56 @@ async function userLogout(req, res) {
     }
 }
 
+/**
+ * - LogOut All Devices
+ * - GET api/user/logoutAll
+ */
+
+
+async function userLogoutAll(req,res)
+{
+  try {
+    const tokenFromCookie=req.cookies.refreshToken
+
+    if(!tokenFromCookie)
+    {
+      return res.status(401).json({
+        message:"Token not Found",
+        success:false
+      })
+    }
+
+    const deCode=jwt.verify(tokenFromCookie,config.JWT_SECRET_KEY)
+    console.log(deCode)
+
+    await sessionModel.updateMany({
+      user:deCode.userId,
+      revoked:false
+    },{
+      revoked:true
+    })
+
+    res.clearCookie("refreshToken")
+
+    res.status(200).json({
+      message:"User Logout From All Devices",
+      success:true
+    })
+
+  } catch (error) {
+    return res.status(500).json({
+      message:error.message||"Internal Server Error",
+      success:false
+    })
+  }
+}
+
 const allControllers = {
   userRegister,
   userLogin,
   refreshToken,
   userLogout,
+  userLogoutAll
 };
 
 export default allControllers;
