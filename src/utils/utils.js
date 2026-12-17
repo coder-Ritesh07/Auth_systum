@@ -1,15 +1,15 @@
 import crypto from "crypto";
 
-function generateSixDigitOtp() {
+export function generateSixDigitOtp() {
   // Upper bound (1000000) is exclusive, so max output is 999999
   return crypto.randomInt(100000, 1000000).toString();
 }
 
-const otp = generateSixDigitOtp();
-console.log(otp);
+// const otp = generateSixDigitOtp(); 
+// console.log(otp);
 
 
-function getOtpHtml(){
+export function getOtpHtml(otp){
     return `
     <div style="font-family: Arial, sans-serif; text-align: center;">
       <h2 style="color: #333;">Your OTP Code</h2>

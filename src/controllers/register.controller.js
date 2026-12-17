@@ -5,6 +5,8 @@ import jwt from "jsonwebtoken";
 import config from "../config/config.js";
 import sessionModel from "../modals/session.modal.js";
 import { sendEmail } from "../Services/email.service.js";
+import otpModel from "../modals/otp.modal.js";
+import { generateSixDigitOtp, getOtpHtml } from "../utils/utils.js";
 
 const refreshCookieOptions = {
   httpOnly: true,
@@ -77,6 +79,24 @@ async function userRegister(req, res) {
       password: hashPassword,
     });
 
+    const otp = generateSixDigitOtp();
+    const otpHtml = getOtpHtml(otp);
+
+    const otpHash = await bcrypt.hash(otp, 10);
+
+    await otpModel.create({
+      email,
+      user: user.id,
+      otpHash: otpHash,
+    });
+
+    await sendEmail(
+      email,
+      "OTP Verification",
+      `Your OTP Code is ${otp}`,
+      otpHtml,
+    );
+
     // const { refreshToken, accessToken } = await createSessionAndTokens(
     //   user.id,
     //   req,
@@ -90,12 +110,13 @@ async function userRegister(req, res) {
       user: {
         email: user.email,
         name: user.name,
-        verified:user.verified
+        verified: user.verified,
       },
     });
   } catch (error) {
+    console.error("Error in userRegister:", error);
     return res.status(500).json({
-      message: "Internal Server Error",
+      message: error.message || "Internal Server Error",
       success: false,
     });
   }
@@ -124,6 +145,14 @@ async function userLogin(req, res) {
         success: false,
       });
     }
+
+    if (!isEmailExist.verified) {
+      return res.status(401).json({
+        message: "Email not Verified",
+        success: false,
+      });
+    }
+
     // console.log(isEmailExist)
     const decodePassword = await bcrypt.compare(
       password,
@@ -176,126 +205,132 @@ async function refreshToken(req, res) {
       });
     }
     const deCode = jwt.verify(refreshTkn, config.JWT_SECRET_KEY);
-     console.log(deCode.userId,deCode.sessionId,deCode)
-  
+    console.log(deCode.userId, deCode.sessionId, deCode);
+
     const session = await sessionModel.findOne({
       _id: deCode.sessionId,
       user: deCode.userId,
       revoked: false,
     });
-    console.log(session)
+    console.log(session);
     if (!session) {
       return res.status(400).json({
         message: "Session not Found",
         success: false,
       });
     }
-    
-    const isTokenValid=await bcrypt.compare(refreshTkn,session.refreshTokenHash)
 
-    if(!isTokenValid)
-    {
-      session.revoked=true
-      await session.save()
+    const isTokenValid = await bcrypt.compare(
+      refreshTkn,
+      session.refreshTokenHash,
+    );
 
-      res.clearCookie("refreshToken",{
-        httpOnly:refreshCookieOptions.httpOnly,
-        secure:refreshCookieOptions.secure,
-        sameSite:refreshCookieOptions.sameSite
-      })
+    if (!isTokenValid) {
+      session.revoked = true;
+      await session.save();
+
+      res.clearCookie("refreshToken", {
+        httpOnly: refreshCookieOptions.httpOnly,
+        secure: refreshCookieOptions.secure,
+        sameSite: refreshCookieOptions.sameSite,
+      });
       return res.status(401).json({
-        message:"Invalid Refresh Token",
-        success:false
-      })
+        message: "Invalid Refresh Token",
+        success: false,
+      });
     }
 
-    const nextRefreshToken=jwt.sign({userId:deCode.userId,sessionId:session.id},config.JWT_SECRET_KEY,{expiresIn:"1d"})
+    const nextRefreshToken = jwt.sign(
+      { userId: deCode.userId, sessionId: session.id },
+      config.JWT_SECRET_KEY,
+      { expiresIn: "1d" },
+    );
 
-    session.refreshTokenHash=await bcrypt.hash(nextRefreshToken,10)
-    await session.save()
+    session.refreshTokenHash = await bcrypt.hash(nextRefreshToken, 10);
+    await session.save();
 
-    const nextAccessToken=jwt.sign({userId:deCode.userId,session:session.id},config.JWT_SECRET_KEY,{expiresIn:"15m"})
+    const nextAccessToken = jwt.sign(
+      { userId: deCode.userId, session: session.id },
+      config.JWT_SECRET_KEY,
+      { expiresIn: "15m" },
+    );
 
-    res.cookie("refreshToken",nextRefreshToken,refreshCookieOptions)
+    res.cookie("refreshToken", nextRefreshToken, refreshCookieOptions);
 
     res.status(200).json({
-      message:"Token Refresh Successfully",
-      success:true,
-      accessToken:nextAccessToken
-    })
-
+      message: "Token Refresh Successfully",
+      success: true,
+      accessToken: nextAccessToken,
+    });
   } catch (error) {
     return res.status(500).json({
-      message:"Internal Server Error",
-      success:false
-    })
+      message: "Internal Server Error",
+      success: false,
+    });
   }
-
- 
 }
 
-/** 
+/**
  * - user logout
  * - GET api/user/logout
  */
 
 async function userLogout(req, res) {
-    try {
-      const tokenFromCookie=req.cookies?.refreshToken
+  try {
+    const tokenFromCookie = req.cookies?.refreshToken;
 
-      if(!tokenFromCookie)
-      {
-        return res.status(401).json({
-          message:"Token Not Found",
-          success:false
-        })
-      }
-
-      const deCode=jwt.verify(tokenFromCookie,config.JWT_SECRET_KEY)
-
-      const session=await sessionModel.findOne({
-        _id:deCode.sessionId,
-        user:deCode.userId,
-        revoked:false
-      })
-
-      if(!session)
-      {
-        return res.status(401).json({
-          message:"Session is not Available",
-          success:false
-        })
-      }
-
-      const isTokenValid=await bcrypt.compare(tokenFromCookie,session.refreshTokenHash)
-
-      if(!isTokenValid)
-      {
-        return res.status(200).json({
-          message:"Token is Invalid",
-          success:false
-        })
-      }
-      session.revoked=true
-      await session.save()
-
-      res.clearCookie("refreshToken",{
-        httpOnly:refreshCookieOptions.httpOnly,
-        secure:refreshCookieOptions.secure,
-        sameSite:refreshCookieOptions.sameSite
-      })
-
-      res.status(200).json({
-        message:"User Logout Successfully",
-        success:true
-      })
-
-    } catch (error) {
-      return res.status(500).json({
-        message:error.message||"Internal Server Error",
-        success:false
-      })
+    if (!tokenFromCookie) {
+      return res.status(401).json({
+        message: "Token Not Found",
+        success: false,
+      });
     }
+
+    const deCode = jwt.verify(tokenFromCookie, config.JWT_SECRET_KEY);
+
+    const session = await sessionModel.findOne({
+      _id: deCode.sessionId,
+      user: deCode.userId,
+      revoked: false,
+    });
+
+    if (!session) {
+      return res.status(401).json({
+        message: "Session is not Available",
+        success: false,
+      });
+    }
+
+    const isTokenValid = await bcrypt.compare(
+      tokenFromCookie,
+      session.refreshTokenHash,
+    );
+
+    if (!isTokenValid) {
+      return res.status(200).json({
+        message: "Token is Invalid",
+        success: false,
+      });
+    }
+    session.revoked = true;
+    await session.save();
+
+    res.clearCookie("refreshToken", {
+      httpOnly: refreshCookieOptions.httpOnly,
+      secure: refreshCookieOptions.secure,
+      sameSite: refreshCookieOptions.sameSite,
+    });
+
+    res.status(200).json({
+      message: "User Logout Successfully",
+      success: true,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: error.message || "Internal Server Error",
+      success: false,
+    });
+  }
 }
 
 /**
@@ -303,42 +338,119 @@ async function userLogout(req, res) {
  * - GET api/user/logoutAll
  */
 
-
-async function userLogoutAll(req,res)
-{
+async function userLogoutAll(req, res) {
   try {
-    const tokenFromCookie=req.cookies.refreshToken
+    const tokenFromCookie = req.cookies.refreshToken;
 
-    if(!tokenFromCookie)
-    {
+    if (!tokenFromCookie) {
       return res.status(401).json({
-        message:"Token not Found",
-        success:false
-      })
+        message: "Token not Found",
+        success: false,
+      });
     }
 
-    const deCode=jwt.verify(tokenFromCookie,config.JWT_SECRET_KEY)
-    console.log(deCode)
+    const deCode = jwt.verify(tokenFromCookie, config.JWT_SECRET_KEY);
+    console.log(deCode);
 
-    await sessionModel.updateMany({
-      user:deCode.userId,
-      revoked:false
-    },{
-      revoked:true
-    })
+    await sessionModel.updateMany(
+      {
+        user: deCode.userId,
+        revoked: false,
+      },
+      {
+        revoked: true,
+      },
+    );
 
-    res.clearCookie("refreshToken")
+    res.clearCookie("refreshToken");
 
     res.status(200).json({
-      message:"User Logout From All Devices",
-      success:true
-    })
-
+      message: "User Logout From All Devices",
+      success: true,
+    });
   } catch (error) {
     return res.status(500).json({
-      message:error.message||"Internal Server Error",
-      success:false
-    })
+      message: error.message || "Internal Server Error",
+      success: false,
+    });
+  }
+}
+
+async function verify(req, res) {
+  try {
+    
+    const { email, otp } = req.body;
+
+    console.log(email, otp);
+    
+    if (!email || !otp) {
+      return res.status(400).json({
+        message: "Email and Otp is Required",
+        success: false,
+      });
+  }
+  const otpDoc = await otpModel
+  .findOne({
+    email,
+  })
+  .sort({ createdAt: -1 });
+  
+  
+  if (!otpDoc) {
+    return res.status(400).json({
+      message: "OTP not found or already used",
+      success: false,
+    });
+  }
+  
+  if (otpDoc.expiresAt && new Date(otpDoc.expiresAt) <= new Date()) {
+    await otpModel.deleteOne({ _id: otpDoc._id });
+    return res.status(400).json({
+      message: "OTP has expired",
+      success: false,
+    });
+  }
+  
+  const isOtpValid=await bcrypt.compare(String(otp),otpDoc.otpHash)
+  
+  if(!isOtpValid)
+    {
+      return res.status(401).json({
+        message: "Invalid OTP",
+        success: false,
+      });
+    }
+    
+    const user = await userModel.findOneAndUpdate(
+      { email },
+      { verified: true },
+      { new: true }
+    );
+    
+    if (!user) {
+      return res.status(404).json({
+        message: "User not found",
+        success: false,
+      });
+    }
+    
+    await otpModel.deleteMany({ email });
+    
+    return res.status(200).json({
+      message: "Email verified successfully",
+      success: true,
+      user: {
+        email: user.email,
+        name: user.name,
+        verified: user.verified,
+      },
+    });
+  } catch (error) {
+    console.error("Error in verify:", error);
+    return res.status(500).json({
+      message: error.message || "Internal Server Error",
+      success: false,
+    });
   }
 }
 
@@ -347,7 +459,8 @@ const allControllers = {
   userLogin,
   refreshToken,
   userLogout,
-  userLogoutAll
+  userLogoutAll,
+  verify
 };
 
 export default allControllers;
