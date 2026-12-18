@@ -7,6 +7,7 @@ import sessionModel from "../modals/session.modal.js";
 import { sendEmail } from "../Services/email.service.js";
 import otpModel from "../modals/otp.modal.js";
 import { generateSixDigitOtp, getOtpHtml } from "../utils/utils.js";
+import employeeModel from "../modals/employeeSchema.js";
 
 const refreshCookieOptions = {
   httpOnly: true,
@@ -378,64 +379,61 @@ async function userLogoutAll(req, res) {
 
 async function verify(req, res) {
   try {
-    
     const { email, otp } = req.body;
 
     console.log(email, otp);
-    
+
     if (!email || !otp) {
       return res.status(400).json({
         message: "Email and Otp is Required",
         success: false,
       });
-  }
-  const otpDoc = await otpModel
-  .findOne({
-    email,
-  })
-  .sort({ createdAt: -1 });
-  
-  
-  if (!otpDoc) {
-    return res.status(400).json({
-      message: "OTP not found or already used",
-      success: false,
-    });
-  }
-  
-  if (otpDoc.expiresAt && new Date(otpDoc.expiresAt) <= new Date()) {
-    await otpModel.deleteOne({ _id: otpDoc._id });
-    return res.status(400).json({
-      message: "OTP has expired",
-      success: false,
-    });
-  }
-  
-  const isOtpValid=await bcrypt.compare(String(otp),otpDoc.otpHash)
-  
-  if(!isOtpValid)
-    {
+    }
+    const otpDoc = await otpModel
+      .findOne({
+        email,
+      })
+      .sort({ createdAt: -1 });
+
+    if (!otpDoc) {
+      return res.status(400).json({
+        message: "OTP not found or already used",
+        success: false,
+      });
+    }
+
+    if (otpDoc.expiresAt && new Date(otpDoc.expiresAt) <= new Date()) {
+      await otpModel.deleteOne({ _id: otpDoc._id });
+      return res.status(400).json({
+        message: "OTP has expired",
+        success: false,
+      });
+    }
+
+    const isOtpValid = await bcrypt.compare(String(otp), otpDoc.otpHash);
+
+    if (!isOtpValid) {
       return res.status(401).json({
         message: "Invalid OTP",
         success: false,
       });
     }
-    
+
     const user = await userModel.findOneAndUpdate(
       { email },
       { verified: true },
-      { new: true }
+      { new: true },
     );
-    
+
     if (!user) {
       return res.status(404).json({
         message: "User not found",
         success: false,
       });
     }
-    
+
     await otpModel.deleteMany({ email });
-    
+
     return res.status(200).json({
       message: "Email verified successfully",
       success: true,
@@ -454,13 +452,68 @@ async function verify(req, res) {
   }
 }
 
+/**
+ * 
+ * - Add Employee Details 
+ * - Post /api/user/employee
+ */
+
+async function employeeDetails(req, res) {
+  const { firstname, lastname, department } = req.body;
+  if (!firstname || !lastname || !department) {
+    return res.status(401).json({
+      message: "Every Fields are Required",
+      success: false,
+    });
+  }
+  const refreshToken = req.cookies.refreshToken;
+  //  console.log(firstname,lastname,department)
+  //  console.log(refreshToken)
+
+  const deCode = jwt.verify(refreshToken, config.JWT_SECRET_KEY);
+  // console.log(deCode)
+
+  const isUserSessionExist = await sessionModel.findOne({
+    _id: deCode.sessionId,
+    user: deCode.userId,
+  });
+
+  if (!isUserSessionExist) {
+    return res.status(401).json({
+      message: "Invalid Session",
+      success: false,
+    });
+  }
+
+  const employee = await employeeModel.create({
+    user: deCode.userId,
+    firstname,
+    lastname,
+    department,
+  });
+
+  await employee.populate("user", "email name verified");
+
+  return res.status(201).json({
+    message: "Employee Details Added Successfully",
+    success: true,
+    employee_info: {
+      firstname: employee.firstname,
+      lastname: employee.lastname,
+      department: employee.department,
+      user: employee.user,
+    },
+  });
+}
+
 const allControllers = {
   userRegister,
   userLogin,
   refreshToken,
   userLogout,
   userLogoutAll,
-  verify
+  verify,
+  employeeDetails,
 };
 
 export default allControllers;

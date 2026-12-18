@@ -16,4 +16,6 @@ registerRouter.get("/logoutAll",allControllers.userLogoutAll)
 
 registerRouter.post("/verify-email",allControllers.verify)
 
+registerRouter.post("/employee",allControllers.employeeDetails)
+
 export default registerRouter;
